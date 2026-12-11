@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         智慧教育平台·师范免试研修助手
 // @namespace    https://github.com/haycel07/smartedu-mianshi-helper
-// @version      1.0.3
+// @version      1.0.4
 // @description  国家智慧教育公共服务平台(师范生免试认定改革线上教师教育专题培训课程)辅助脚本: 后台/小窗持续播放、源头屏蔽断点弹窗并上报完成态、自动切课、多课程 URL 队列自动连播
 // @author       haycel07
 // @license      MIT
@@ -95,6 +95,7 @@
     const markerAcked = {};
     const courseVids = new Set();          // 当前页面会话中实际属于本课程的 vid
     const activityResources = {};          // activityId -> Set(resourceId)
+    const syncedVids = new Set();          // 已随 study_details / progress/actions 发出过完成态的 vid
     const keyResponses = [];
     const recentApiCalls = [];
 
@@ -207,6 +208,7 @@
                         : { pos: pinnedPositions[vid], type: 'video' };
                     ext.resource_progress = ext.resource_progress || {};
                     ext.resource_progress[vid] = 2;
+                    syncedVids.add(vid);
                 }
                 if (CONFIG.autoSkipMarkers && Array.isArray(pinnedMarkers[vid]) && pinnedMarkers[vid].length) {
                     ext.activity_event = ext.activity_event || {};
@@ -699,6 +701,9 @@
         for (let i = idx + 1; i < lessons.length; i++) {
             if (!lessons[i].done) { clickLesson(lessons[i]); return true; }
         }
+        for (let i = 0; i < idx; i++) {
+            if (!lessons[i].done) { clickLesson(lessons[i]); return true; }
+        }
         return false;
     }
 
@@ -714,6 +719,18 @@
         }
         reloadCount++;
         sessionStorage.setItem(CONFIG.reloadKey, reloadCount);
+        // 若最后一课刚写入 pinnedPositions 但尚未随 study_details 发出，先轻切一次首课触发页面立即同步后再刷新
+        const needFlush = captured.vid && pinnedPositions[captured.vid] != null && !syncedVids.has(captured.vid);
+        if (needFlush && lessons.length > 1) {
+            const other = lessons.find(l => !l.active) || lessons[0];
+            if (other) {
+                log('刷新前触发一次学时同步…');
+                transitionUntil = Date.now() + 5000;
+                other.el.click();
+                setTimeout(() => location.reload(), 2500);
+                return;
+            }
+        }
         log('刷新页面核对进度…');
         location.reload();
     }
@@ -748,10 +765,10 @@
         const video = findVideo();
         if (video) {
             if (freshLoad) {
-                freshLoad = false;
                 expandChapters();
                 const lessons = getLessons();
                 if (lessons.length) {
+                    freshLoad = false;
                     const todo = lessons.find(l => !l.done);
                     if (!todo) { finishAll('本课程所有课时均已完成'); return; }
                     const active = lessons.find(l => l.active);
@@ -822,7 +839,7 @@
     function diagnose() {
         const lessons = getLessons();
         const info = {
-            version: '1.0.3',
+            version: '1.0.4',
             url: location.href,
             mode: CONFIG.mode,
             courseQueue: getNextCourseInfo(),
@@ -863,6 +880,6 @@
         queueEl.textContent = `队列 ${initQueue.currentIndex}/${initQueue.total}`;
         queueEl.style.display = 'inline-block';
     }
-    log('脚本已加载 v1.0.3, 模式:', CONFIG.mode);
+    log('脚本已加载 v1.0.4, 模式:', CONFIG.mode);
     if (state.running) mainLoop(true);
 })();
