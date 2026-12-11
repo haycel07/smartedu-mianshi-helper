@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         智慧教育平台·师范免试研修助手
 // @namespace    https://github.com/haycel07/smartedu-mianshi-helper
-// @version      1.0.1
+// @version      1.0.2
 // @description  国家智慧教育公共服务平台(师范生免试认定改革线上教师教育专题培训课程)辅助脚本: 后台/小窗持续播放、源头屏蔽断点弹窗并上报完成态、自动切课、多课程 URL 队列自动连播
 // @author       haycel07
 // @license      MIT
@@ -650,9 +650,10 @@
     function clickLesson(lesson) {
         log('进入课时:', lesson.text.slice(0, 40));
         lastClickedLesson = lesson.el;
-        transitionUntil = Date.now() + 8000;
+        transitionUntil = Date.now() + 4000;
         reloadCount = 0;
         sessionStorage.setItem(CONFIG.reloadKey, 0);
+        captured.vid = null;
         advancingVid = null;
         lesson.el.click();
     }
@@ -713,7 +714,7 @@
     function step() {
         clickPopups();
         handleQuizFallback();
-        if (Date.now() < transitionUntil) { setStatus('切换中…'); return; }
+        if (Date.now() < transitionUntil) { applyVideo(); setStatus('切换中…'); return; }
 
         const video = findVideo();
         if (video) {
@@ -737,19 +738,20 @@
                 const vid = captured.vid;
                 if (vid && dur > 0) {
                     const target = Math.max(Math.ceil(dur), 1);
+                    if (!pinSetAt[vid]) pinSetAt[vid] = Date.now();
                     if (pinnedPositions[vid] == null || pinnedPositions[vid] < target) {
                         pinnedPositions[vid] = target;
                         pinSetAt[vid] = Date.now();
                         savePins();
-                        log(`已挂载完成进度 vid=${vid.slice(0, 8)}… → ${target}s, 等待周期上报生效…`);
+                        log(`已挂载完成进度 vid=${vid.slice(0, 8)}… → ${target}s, 等待上报生效…`);
                     }
                     setStatus(`秒过等待生效 ${fmt(cur)}/${fmt(dur)}`);
-                    const waited = Date.now() - (pinSetAt[vid] || 0);
-                    if ((pinAcked[vid] || waited > 30000) && advancingVid !== vid) {
+                    const waited = Date.now() - pinSetAt[vid];
+                    if ((pinAcked[vid] || waited > 20000) && advancingVid !== vid) {
                         advancingVid = vid;
-                        log(pinAcked[vid] ? '进度已生效 ✓ 切换下一课' : '等待超时(30s), 直接切换下一课');
-                        transitionUntil = Date.now() + 6000;
-                        setTimeout(() => { clickNextLesson().then(ok => { if (!ok) reloadOrFinish(); }); }, 2000);
+                        log(pinAcked[vid] ? '进度已生效 ✓ 切换下一课' : '触发切课收尾上报 → 切换下一课');
+                        transitionUntil = Date.now() + 4000;
+                        setTimeout(() => { clickNextLesson().then(ok => { if (!ok) reloadOrFinish(); }); }, 1500);
                     }
                 } else {
                     setStatus('秒过等待视频加载…');
@@ -791,7 +793,7 @@
     function diagnose() {
         const lessons = getLessons();
         const info = {
-            version: '1.0.0',
+            version: '1.0.2',
             url: location.href,
             mode: CONFIG.mode,
             courseQueue: getNextCourseInfo(),
@@ -832,6 +834,6 @@
         queueEl.textContent = `队列 ${initQueue.currentIndex}/${initQueue.total}`;
         queueEl.style.display = 'inline-block';
     }
-    log('脚本已加载 v1.0.1, 模式:', CONFIG.mode);
+    log('脚本已加载 v1.0.2, 模式:', CONFIG.mode);
     if (state.running) mainLoop(true);
 })();
