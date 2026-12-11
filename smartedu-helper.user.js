@@ -1,12 +1,12 @@
 // ==UserScript==
-// @name         智慧教育平台·教师研修助手
-// @namespace    https://github.com/haycel07/smartedu-helper
+// @name         智慧教育平台·师范免试研修助手
+// @namespace    https://github.com/haycel07/smartedu-mianshi-helper
 // @version      1.0.1
-// @description  国家智慧教育公共服务平台(教师研修)辅助脚本: 后台/小窗持续播放、源头屏蔽断点弹窗并上报完成态、自动切课、多课程 URL 队列自动连播
+// @description  国家智慧教育公共服务平台(师范生免试认定改革线上教师教育专题培训课程)辅助脚本: 后台/小窗持续播放、源头屏蔽断点弹窗并上报完成态、自动切课、多课程 URL 队列自动连播
 // @author       haycel07
 // @license      MIT
-// @homepageURL  https://github.com/haycel07/smartedu-helper
-// @supportURL   https://github.com/haycel07/smartedu-helper/issues
+// @homepageURL  https://github.com/haycel07/smartedu-mianshi-helper
+// @supportURL   https://github.com/haycel07/smartedu-mianshi-helper/issues
 // @match        https://www.smartedu.cn/jiaoshi/*
 // @match        https://jiaoshi.smartedu.cn/*
 // @match        https://basic.smartedu.cn/teacherTraining/*
