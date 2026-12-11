@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         智慧教育平台·师范免试研修助手
 // @namespace    https://github.com/haycel07/smartedu-mianshi-helper
-// @version      1.0.2
+// @version      1.0.3
 // @description  国家智慧教育公共服务平台(师范生免试认定改革线上教师教育专题培训课程)辅助脚本: 后台/小窗持续播放、源头屏蔽断点弹窗并上报完成态、自动切课、多课程 URL 队列自动连播
 // @author       haycel07
 // @license      MIT
@@ -85,7 +85,7 @@
     /******************** 3. 网络劫持与状态上报 ********************/
     const KEY_API_REG = /study_details|resource_learning_positions|progress\/actions/;
     const POS_API_REG = /resource_learning_positions\/([0-9a-f-]{36})\/(\d+)/i;
-    const EVENTS_API_REG = /\/resources\/([0-9a-f-]{36})\/activity_events\.json/i;
+    const EVENTS_API_REG = /(?:\/activitys\/([0-9a-f-]{36}))?\/resources\/([0-9a-f-]{36})\/activity_events\.json/i;
 
     const captured = { vid: null, uid: null, auth: {}, url: null, method: null };
     const pinnedPositions = readJson(localStorage, CONFIG.pinsKey, {});   // vid -> 锁定秒数
@@ -93,6 +93,8 @@
     const pinAcked = {};
     const pinSetAt = {};
     const markerAcked = {};
+    const courseVids = new Set();          // 当前页面会话中实际属于本课程的 vid
+    const activityResources = {};          // activityId -> Set(resourceId)
     const keyResponses = [];
     const recentApiCalls = [];
 
@@ -122,6 +124,7 @@
         if (!m) return;
         captured.vid = m[1];
         captured.uid = m[2];
+        courseVids.add(m[1]);
         const mtd = (method || 'GET').toUpperCase();
         if (mtd !== 'GET') {
             captured.url = url;
@@ -133,7 +136,13 @@
     function captureActivityEvents(url, respText) {
         const m = url && url.match(EVENTS_API_REG);
         if (!m || !respText) return;
-        const vid = m[1];
+        const aid = m[1];
+        const vid = m[2];
+        courseVids.add(vid);
+        if (aid) {
+            if (!activityResources[aid]) activityResources[aid] = new Set();
+            activityResources[aid].add(vid);
+        }
         try {
             const list = JSON.parse(respText);
             if (!Array.isArray(list)) return;
@@ -171,7 +180,7 @@
         } catch { return body; }
     }
 
-    // 改写 study_details / progress/actions 学时同步报文: 注入资源完成态与断点完成态 (status: "2")
+    // 改写 study_details / progress/actions 学时同步报文: 仅同步属于本课程的资源与章节完成态
     function patchStudyDetailBody(body) {
         const hasPins = Object.keys(pinnedPositions).length > 0;
         const hasMarkers = CONFIG.autoSkipMarkers && Object.keys(pinnedMarkers).length > 0;
@@ -181,28 +190,48 @@
             if (!obj.ext_info) return body;
             const ext = JSON.parse(obj.ext_info);
 
-            for (const vid in pinnedPositions) {
-                ext.resource_max_pos = ext.resource_max_pos || {};
-                ext.resource_max_pos[vid] = ext.resource_max_pos[vid]
-                    ? { ...ext.resource_max_pos[vid], pos: pinnedPositions[vid] }
-                    : { pos: pinnedPositions[vid], type: 'video' };
-                ext.resource_progress = ext.resource_progress || {};
-                ext.resource_progress[vid] = 2;
-            }
+            const lastMap = ext.activity_last_learning_resource || {};
+            const knownInCourse = new Set([
+                ...courseVids,
+                ...Object.keys(ext.resource_max_pos || {}),
+                ...Object.keys(ext.resource_progress || {}),
+                ...Object.values(lastMap),
+            ]);
+            if (captured.vid) knownInCourse.add(captured.vid);
 
-            if (CONFIG.autoSkipMarkers) {
-                for (const vid in pinnedMarkers) {
-                    const times = pinnedMarkers[vid];
-                    if (!Array.isArray(times) || !times.length) continue;
+            for (const vid of knownInCourse) {
+                if (pinnedPositions[vid] != null) {
+                    ext.resource_max_pos = ext.resource_max_pos || {};
+                    ext.resource_max_pos[vid] = ext.resource_max_pos[vid]
+                        ? { ...ext.resource_max_pos[vid], pos: pinnedPositions[vid] }
+                        : { pos: pinnedPositions[vid], type: 'video' };
+                    ext.resource_progress = ext.resource_progress || {};
+                    ext.resource_progress[vid] = 2;
+                }
+                if (CONFIG.autoSkipMarkers && Array.isArray(pinnedMarkers[vid]) && pinnedMarkers[vid].length) {
                     ext.activity_event = ext.activity_event || {};
                     ext.activity_event[vid] = ext.activity_event[vid] || {};
-                    for (const t of times) {
+                    for (const t of pinnedMarkers[vid]) {
                         ext.activity_event[vid][String(t)] = { status: '2' };
                     }
                     if (!markerAcked[vid]) {
                         markerAcked[vid] = Date.now();
-                        log(`学时同步已上报断点完成态 vid=${vid.slice(0, 8)}… (${times.join(', ')}) ✓`);
+                        log(`学时同步已上报断点完成态 vid=${vid.slice(0, 8)}… (${pinnedMarkers[vid].join(', ')}) ✓`);
                     }
+                }
+            }
+
+            // 同步更新 activity_progress: 当某章节/活动下已知资源全部为 2 时，将该活动也标为 2
+            ext.activity_progress = ext.activity_progress || {};
+            const resProg = ext.resource_progress || {};
+            for (const [aid, rid] of Object.entries(lastMap)) {
+                if (!activityResources[aid]) activityResources[aid] = new Set();
+                if (rid) activityResources[aid].add(rid);
+            }
+            for (const [aid, rids] of Object.entries(activityResources)) {
+                const list = [...rids];
+                if (list.length && list.every(rid => resProg[rid] === 2)) {
+                    ext.activity_progress[aid] = 2;
                 }
             }
 
@@ -793,7 +822,7 @@
     function diagnose() {
         const lessons = getLessons();
         const info = {
-            version: '1.0.2',
+            version: '1.0.3',
             url: location.href,
             mode: CONFIG.mode,
             courseQueue: getNextCourseInfo(),
@@ -834,6 +863,6 @@
         queueEl.textContent = `队列 ${initQueue.currentIndex}/${initQueue.total}`;
         queueEl.style.display = 'inline-block';
     }
-    log('脚本已加载 v1.0.2, 模式:', CONFIG.mode);
+    log('脚本已加载 v1.0.3, 模式:', CONFIG.mode);
     if (state.running) mainLoop(true);
 })();
