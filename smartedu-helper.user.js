@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         智慧教育平台·教师研修助手
 // @namespace    https://github.com/haycel07/smartedu-helper
-// @version      1.0.0
+// @version      1.0.1
 // @description  国家智慧教育公共服务平台(教师研修)辅助脚本: 后台/小窗持续播放、源头屏蔽断点弹窗并上报完成态、自动切课、多课程 URL 队列自动连播
 // @author       haycel07
 // @license      MIT
@@ -310,55 +310,169 @@
         return OF.apply(this, arguments);
     };
 
-    /******************** 4. 控制面板 ********************/
+    /******************** 4. 控制面板 (现代悬浮卡片 UI) ********************/
+    const styleEl = document.createElement('style');
+    styleEl.textContent = `
+        #se-helper-panel {
+            position: fixed; top: 80px; right: 16px; z-index: 999999; width: 288px;
+            background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(12px);
+            border: 1px solid rgba(15, 23, 42, 0.10); border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            font-size: 12.5px; color: #0f172a; overflow: hidden; user-select: none;
+        }
+        #se-hp-head {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 10px 12px; cursor: move;
+            background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%);
+            border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+        }
+        .se-hp-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; color: #1e293b; }
+        .se-hp-dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; transition: background .2s; }
+        .se-hp-dot.running { background: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); }
+        .se-hp-dot.done { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
+        .se-hp-head-right { display: flex; align-items: center; gap: 6px; }
+        #se-hp-queue {
+            font-size: 11px; padding: 1px 6px; border-radius: 999px;
+            background: rgba(37, 99, 235, 0.10); color: #1d4ed8; font-weight: 500; display: none;
+        }
+        #se-hp-collapse {
+            width: 22px; height: 22px; border: none; border-radius: 6px; cursor: pointer;
+            background: transparent; color: #64748b; font-size: 14px; line-height: 1;
+            display: flex; align-items: center; justify-content: center;
+        }
+        #se-hp-collapse:hover { background: rgba(15, 23, 42, 0.06); color: #0f172a; }
+        #se-hp-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 9px; }
+        #se-helper-panel.collapsed #se-hp-body { display: none; }
+        .se-hp-status-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+        #se-hp-status { font-weight: 600; color: #64748b; }
+        .se-hp-bar-wrap { height: 5px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+        #se-hp-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #3b82f6, #10b981); transition: width .35s ease; }
+        .se-hp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .se-hp-field { display: flex; flex-direction: column; gap: 3px; }
+        .se-hp-label { font-size: 11px; color: #64748b; }
+        .se-hp-select {
+            height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid #cbd5e1;
+            background: #fff; color: #0f172a; font-size: 12px; outline: none; cursor: pointer;
+        }
+        .se-hp-select:focus { border-color: #3b82f6; }
+        .se-hp-actions { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+        .se-hp-btn {
+            height: 30px; padding: 0 12px; border-radius: 7px; border: none; cursor: pointer;
+            font-size: 12.5px; font-weight: 600; transition: all .15s ease;
+        }
+        #se-hp-toggle { background: #2563eb; color: #fff; }
+        #se-hp-toggle:hover { background: #1d4ed8; }
+        #se-hp-toggle.stop { background: #ef4444; }
+        #se-hp-toggle.stop:hover { background: #dc2626; }
+        #se-hp-diag { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
+        #se-hp-diag:hover { background: #e2e8f0; }
+        #se-hp-log {
+            max-height: 132px; overflow-y: auto; padding: 7px 8px; border-radius: 8px;
+            background: #f8fafc; border: 1px solid #e2e8f0;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11px; line-height: 1.45; color: #475569; white-space: pre-wrap; user-select: text;
+        }
+    `;
+    document.documentElement.appendChild(styleEl);
+
     const panel = document.createElement('div');
     panel.id = 'se-helper-panel';
     panel.innerHTML = `
-        <div id="se-hp-head" style="cursor:move;font-weight:bold;margin-bottom:6px;">
-            研修助手 <span id="se-hp-status" style="color:#888;">待机</span>
+        <div id="se-hp-head">
+            <div class="se-hp-title">
+                <span id="se-hp-dot" class="se-hp-dot"></span>
+                <span>研修助手</span>
+            </div>
+            <div class="se-hp-head-right">
+                <span id="se-hp-queue"></span>
+                <button id="se-hp-collapse" title="折叠/展开">−</button>
+            </div>
         </div>
-        <div style="margin-bottom:6px;">
-            模式:
-            <select id="se-hp-mode">
-                <option value="watch">挂机观看</option>
-                <option value="instant">秒过</option>
-            </select>
-            倍速:
-            <select id="se-hp-rate">
-                <option value="1">1.0x</option>
-                <option value="1.5">1.5x</option>
-                <option value="2">2.0x</option>
-            </select>
-        </div>
-        <div style="margin-bottom:6px;">
-            <button id="se-hp-toggle">开始</button>
-            <button id="se-hp-diag" style="margin-left:4px;">诊断</button>
-        </div>
-        <div id="se-hp-log" style="max-height:160px;overflow:auto;font-size:11px;color:#555;
-             border-top:1px solid #ddd;padding-top:4px;white-space:pre-wrap;"></div>`;
-    Object.assign(panel.style, {
-        position: 'fixed', top: '80px', right: '16px', zIndex: 999999,
-        background: 'rgba(255,255,255,0.97)', border: '1px solid #ccc', borderRadius: '8px',
-        padding: '10px 12px', fontSize: '13px', fontFamily: 'sans-serif',
-        boxShadow: '0 2px 12px rgba(0,0,0,.25)', width: '260px',
-    });
+        <div id="se-hp-body">
+            <div class="se-hp-status-row">
+                <span style="color:#64748b;">当前状态</span>
+                <span id="se-hp-status">待机</span>
+            </div>
+            <div class="se-hp-bar-wrap"><div id="se-hp-bar"></div></div>
+            <div class="se-hp-grid">
+                <label class="se-hp-field">
+                    <span class="se-hp-label">运行模式</span>
+                    <select id="se-hp-mode" class="se-hp-select">
+                        <option value="watch">挂机观看</option>
+                        <option value="instant">秒过</option>
+                    </select>
+                </label>
+                <label class="se-hp-field">
+                    <span class="se-hp-label">播放倍速</span>
+                    <select id="se-hp-rate" class="se-hp-select">
+                        <option value="1">1.0x</option>
+                        <option value="1.5">1.5x</option>
+                        <option value="2">2.0x</option>
+                    </select>
+                </label>
+            </div>
+            <div class="se-hp-actions">
+                <button id="se-hp-toggle" class="se-hp-btn">开始运行</button>
+                <button id="se-hp-diag" class="se-hp-btn">诊断</button>
+            </div>
+            <div id="se-hp-log"></div>
+        </div>`;
     document.documentElement.appendChild(panel);
 
     const $ = id => panel.querySelector('#' + id);
     const statusEl = $('se-hp-status');
+    const dotEl = $('se-hp-dot');
+    const barEl = $('se-hp-bar');
+    const queueEl = $('se-hp-queue');
     const logEl = $('se-hp-log');
     const toggleBtn = $('se-hp-toggle');
+    const collapseBtn = $('se-hp-collapse');
     const rateSel = $('se-hp-rate');
     const modeSel = $('se-hp-mode');
 
-    function setStatus(t) { statusEl.textContent = t; statusEl.style.color = t === '待机' ? '#888' : '#0a0'; }
+    function updateProgressFromText(t) {
+        const tm = t.match(/(\d{2}):(\d{2})\/(\d{2}):(\d{2})/);
+        if (tm) {
+            const cur = (+tm[1]) * 60 + (+tm[2]);
+            const dur = (+tm[3]) * 60 + (+tm[4]);
+            if (dur > 0) { barEl.style.width = Math.min(100, Math.round((cur / dur) * 100)) + '%'; return; }
+        }
+        const lm = t.match(/(\d+)\/(\d+)\s*完成/);
+        if (lm && +lm[2] > 0) {
+            barEl.style.width = Math.min(100, Math.round(((+lm[1]) / (+lm[2])) * 100)) + '%';
+        } else if (t === '已完成') {
+            barEl.style.width = '100%';
+        }
+    }
+
+    function setStatus(t) {
+        statusEl.textContent = t;
+        dotEl.className = 'se-hp-dot';
+        if (t === '待机') {
+            statusEl.style.color = '#64748b';
+        } else if (t === '已完成') {
+            statusEl.style.color = '#059669';
+            dotEl.classList.add('done');
+        } else {
+            statusEl.style.color = '#2563eb';
+            dotEl.classList.add('running');
+        }
+        updateProgressFromText(t);
+    }
+
+    function refreshToggleUi() {
+        toggleBtn.textContent = state.running ? '停止运行' : '开始运行';
+        toggleBtn.classList.toggle('stop', state.running);
+    }
+
     function panelLog(t) {
         const time = new Date().toLocaleTimeString();
         logEl.textContent += `[${time}] ${t}\n`;
         logEl.scrollTop = logEl.scrollHeight;
         if (logEl.textContent.length > 8000) logEl.textContent = logEl.textContent.slice(-4000);
     }
-    function log(...args) { console.log('%c[研修助手]', 'color:#0a0', ...args); panelLog(args.join(' ')); }
+    function log(...args) { console.log('%c[研修助手]', 'color:#2563eb', ...args); panelLog(args.join(' ')); }
 
     rateSel.value = String(CONFIG.playbackRate);
     modeSel.value = CONFIG.mode;
@@ -371,17 +485,22 @@
     toggleBtn.onclick = () => {
         state.running = !state.running;
         saveState();
-        toggleBtn.textContent = state.running ? '停止' : '开始';
+        refreshToggleUi();
         setStatus(state.running ? '运行中' : '待机');
         if (state.running) mainLoop(true);
     };
+    collapseBtn.onclick = () => {
+        const collapsed = panel.classList.toggle('collapsed');
+        collapseBtn.textContent = collapsed ? '+' : '−';
+    };
     $('se-hp-diag').onclick = diagnose;
-    if (state.running) { toggleBtn.textContent = '停止'; setStatus('运行中'); }
+    if (state.running) { refreshToggleUi(); setStatus('运行中'); }
 
     (function enableDrag() {
         const head = $('se-hp-head');
         let sx, sy, ox, oy, moving = false;
         head.onmousedown = e => {
+            if (e.target.closest('button')) return;
             moving = true; sx = e.clientX; sy = e.clientY;
             const r = panel.getBoundingClientRect(); ox = r.left; oy = r.top;
             e.preventDefault();
@@ -587,7 +706,7 @@
         }
         state.running = false;
         saveState();
-        toggleBtn.textContent = '开始';
+        refreshToggleUi();
         setStatus('已完成');
     }
 
@@ -708,6 +827,11 @@
     }
 
     /******************** 启动 ********************/
-    log('脚本已加载 v1.0.0, 模式:', CONFIG.mode);
+    const initQueue = getNextCourseInfo();
+    if (initQueue && initQueue.currentIndex > 0) {
+        queueEl.textContent = `队列 ${initQueue.currentIndex}/${initQueue.total}`;
+        queueEl.style.display = 'inline-block';
+    }
+    log('脚本已加载 v1.0.1, 模式:', CONFIG.mode);
     if (state.running) mainLoop(true);
 })();
